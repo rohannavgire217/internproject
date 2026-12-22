@@ -1,7 +1,6 @@
 const STATUS_ORDER = ['todo', 'in-progress', 'done'];
-const STORAGE_KEY = 'taskflow_week2_tasks';
-
-let tasks = loadInitialTasks();
+const STORAGE_KEY = 'taskflow_kanban_tasks_week3';
+const SAMPLE_API_URL = 'https://jsonplaceholder.typicode.com/todos?_limit=5';
 
 const board = document.getElementById('board') || document.querySelector('main');
 const taskForm = document.getElementById('taskForm') || document.getElementById('add-task-form');
@@ -9,32 +8,44 @@ const titleInput = document.getElementById('taskTitle') || document.getElementBy
 const priorityInput = document.getElementById('taskPriority') || document.getElementById('task-priority');
 const resetBtn = document.getElementById('resetDemoBtn');
 const taskModal = document.getElementById('taskModal');
+const searchInput = document.getElementById('searchInput') || document.getElementById('search-input');
+const importBtn = document.getElementById('importTasksBtn') || document.getElementById('import-btn');
+const statusEl = document.getElementById('statusMessage') || document.getElementById('status-message');
 let activePriority = 'all';
 let searchQuery = '';
+let tasks = loadTasks();
 
-function defaultTasks() {
-  return [
-    { id: 1, title: 'Set up project folder', priority: 'low', status: 'todo' },
-    { id: 2, title: 'Write API schema notes', priority: 'medium', status: 'todo' },
-    { id: 3, title: 'Fix mobile nav spacing', priority: 'high', status: 'todo' },
-    { id: 4, title: 'Build static Kanban grid', priority: 'high', status: 'in-progress' },
-    { id: 5, title: 'Style priority badges', priority: 'medium', status: 'in-progress' },
-    { id: 6, title: 'Initialize Git repository', priority: 'low', status: 'done' }
-  ];
+function setStatus(message, type = 'info') {
+  if (!statusEl) return;
+  statusEl.textContent = message;
+  statusEl.classList.remove('status-error', 'status-success');
+  if (type === 'error') statusEl.classList.add('status-error');
+  if (type === 'success') statusEl.classList.add('status-success');
 }
 
-function loadInitialTasks() {
+function loadTasks() {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if (Array.isArray(saved) && saved.length > 0) return saved;
-  } catch (_) {
-    // Fall back to sample tasks if storage is unreadable
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed;
+    setStatus('Saved tasks could not be loaded because the stored data is invalid.', 'error');
+  } catch (error) {
+    console.error('Unable to load saved tasks.', error);
+    setStatus('Unable to load tasks from browser storage.', 'error');
   }
-  return defaultTasks();
+  return [];
 }
 
 function saveTasks() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+    return true;
+  } catch (error) {
+    console.error('Unable to save tasks.', error);
+    setStatus('Unable to save tasks in browser storage.', 'error');
+    return false;
+  }
 }
 
 function createCard(task) {
@@ -52,7 +63,8 @@ function createCard(task) {
   footer.className = 'flex items-center justify-between gap-2';
 
   const badge = document.createElement('span');
-  badge.className = `priority priority-${task.priority} text-xs font-semibold px-2.5 py-0.5 rounded-full capitalize`;
+  const priorityClass = task.priority === 'medium' ? 'med' : task.priority;
+  badge.className = `priority priority-${priorityClass} text-xs font-semibold px-2.5 py-0.5 rounded-full capitalize`;
   badge.textContent = task.priority;
 
   const actions = document.createElement('div');
@@ -87,7 +99,7 @@ function createCard(task) {
   return article;
 }
 
-function updateStats() {
+function updateStats(visibleTasks) {
   const total = tasks.length;
   const inProgress = tasks.filter((t) => t.status === 'in-progress').length;
   const done = tasks.filter((t) => t.status === 'done').length;
@@ -108,19 +120,25 @@ function updateStats() {
 
   const bar = document.getElementById('progressBar');
   if (bar) bar.style.width = `${pct}%`;
+
+  if (searchQuery.trim()) {
+    setStatus(`Showing ${visibleTasks.length} of ${total} tasks matching "${searchQuery.trim()}".`);
+  }
 }
 
 function render() {
+  const query = searchQuery.trim().toLowerCase();
+  const visibleTasks = tasks.filter((task) => {
+    const matchesPriority = activePriority === 'all' || task.priority === activePriority;
+    const searchableText = `${task.title} ${task.tag || ''} ${task.description || ''}`.toLowerCase();
+    return matchesPriority && searchableText.includes(query);
+  });
+
   for (const status of STATUS_ORDER) {
     const list = document.getElementById(`col-${status}`) || board?.querySelector(`.task-list[data-column="${status}"]`);
     if (!list) continue;
 
-    const columnTasks = tasks.filter((task) => {
-      const matchesStatus = task.status === status;
-      const matchesPriority = activePriority === 'all' || task.priority === activePriority;
-      const searchableText = `${task.title} ${task.tag || ''} ${task.description || ''}`.toLowerCase();
-      return matchesStatus && matchesPriority && searchableText.includes(searchQuery);
-    });
+    const columnTasks = visibleTasks.filter((task) => task.status === status);
     list.innerHTML = '';
     for (const task of columnTasks) {
       list.appendChild(createCard(task));
@@ -129,8 +147,7 @@ function render() {
     const countEl = document.getElementById(`count-${status}`);
     if (countEl) countEl.textContent = String(columnTasks.length);
   }
-  updateStats();
-  saveTasks();
+  updateStats(visibleTasks);
 }
 
 function moveTask(id, delta) {
@@ -139,6 +156,7 @@ function moveTask(id, delta) {
   const nextIdx = STATUS_ORDER.indexOf(task.status) + delta;
   if (nextIdx < 0 || nextIdx >= STATUS_ORDER.length) return;
   task.status = STATUS_ORDER[nextIdx];
+  saveTasks();
   render();
 }
 
@@ -147,7 +165,46 @@ function deleteTask(id) {
   if (!task) return;
   if (!window.confirm(`Delete "${task.title}"?`)) return;
   tasks = tasks.filter((t) => t.id !== id);
+  saveTasks();
   render();
+}
+
+async function importSampleTasks() {
+  if (!importBtn) return;
+  const originalLabel = importBtn.textContent;
+  importBtn.disabled = true;
+  importBtn.textContent = 'Importing...';
+  setStatus('Importing sample tasks...');
+
+  try {
+    const response = await fetch(SAMPLE_API_URL);
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const data = await response.json();
+    if (!Array.isArray(data)) {
+      throw new Error('Invalid API payload');
+    }
+
+    const imported = data.map((item, index) => ({
+      id: Date.now() + index,
+      title: String(item.title || 'Untitled task'),
+      priority: 'medium',
+      status: item.completed ? 'done' : 'todo'
+    }));
+
+    tasks = [...tasks, ...imported];
+    if (!saveTasks()) return;
+    render();
+    setStatus(`Imported ${imported.length} sample tasks.`, 'success');
+  } catch (error) {
+    console.error('Unable to import sample tasks.', error);
+    setStatus('Could not import sample tasks. Check your internet connection and try again.', 'error');
+  } finally {
+    importBtn.disabled = false;
+    importBtn.textContent = originalLabel;
+  }
 }
 
 taskForm?.addEventListener('submit', (e) => {
@@ -163,6 +220,7 @@ taskForm?.addEventListener('submit', (e) => {
   });
 
   if (titleInput) titleInput.value = '';
+  saveTasks();
   render();
   closeTaskModal();
 });
@@ -191,10 +249,13 @@ taskModal?.addEventListener('click', (event) => {
   if (event.target === taskModal) closeTaskModal();
 });
 
-document.getElementById('searchInput')?.addEventListener('input', (event) => {
+searchInput?.addEventListener('input', (event) => {
   searchQuery = event.target.value.trim().toLowerCase();
+  if (!searchQuery) setStatus('');
   render();
 });
+
+importBtn?.addEventListener('click', importSampleTasks);
 
 document.getElementById('priorityFilters')?.addEventListener('click', (event) => {
   const button = event.target.closest('button[data-priority]');
@@ -231,7 +292,7 @@ board?.addEventListener('dblclick', (e) => {
   const input = document.createElement('input');
   input.type = 'text';
   input.value = task.title;
-  input.className = 'w-full px-2 py-1 rounded bg-slate-950 text-white border border-indigo-400 text-sm';
+  input.className = 'task-edit-input w-full px-2 py-1 rounded bg-slate-950 text-white border border-indigo-400 text-sm';
   titleEl.replaceWith(input);
   input.focus();
   input.select();
@@ -241,7 +302,14 @@ board?.addEventListener('dblclick', (e) => {
     if (done) return;
     done = true;
     const next = input.value.trim();
-    if (save && next) task.title = next;
+    if (save && next) {
+      task.title = next;
+      saveTasks();
+    } else if (save) {
+      render();
+      setStatus('Task title cannot be empty.', 'error');
+      return;
+    }
     render();
   };
 
@@ -253,8 +321,14 @@ board?.addEventListener('dblclick', (e) => {
 });
 
 resetBtn?.addEventListener('click', () => {
-  tasks = defaultTasks();
+  tasks = [];
+  searchQuery = '';
+  activePriority = 'all';
+  if (searchInput) searchInput.value = '';
+  document.querySelector('#priorityFilters [data-priority="all"]')?.click();
+  const saved = saveTasks();
   render();
+  if (saved) setStatus('Board cleared. Click "Import sample tasks" to load demo items.');
 });
 
 render();

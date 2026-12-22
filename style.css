@@ -186,3 +186,14 @@ body {
     grid-template-columns: 1fr;
   }
 }
+.status-error {
+  color: #fda4af;
+}
+
+.status-success {
+  color: #6ee7b7;
+}
+
+.task-card.is-editing .task-title {
+  display: none;
+}
