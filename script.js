@@ -14,6 +14,7 @@ const statusEl = document.getElementById('statusMessage') || document.getElement
 let activePriority = 'all';
 let searchQuery = '';
 let tasks = loadTasks();
+let draggedTaskId = null;
 
 function setStatus(message, type = 'info') {
   if (!statusEl) return;
@@ -53,11 +54,15 @@ function createCard(task) {
   const article = document.createElement('article');
   article.className = 'task-card glass-card rounded-xl p-4 space-y-3';
   article.dataset.id = String(task.id);
+  article.draggable = true;
+  article.setAttribute('role', 'listitem');
 
   const title = document.createElement('h3');
   title.className = 'task-title text-sm font-semibold text-slate-100 cursor-text';
   title.textContent = task.title;
   title.title = 'Double-click to edit';
+  title.tabIndex = 0;
+  title.setAttribute('aria-label', `Edit task: ${task.title}`);
 
   const footer = document.createElement('div');
   footer.className = 'flex items-center justify-between gap-2';
@@ -75,6 +80,7 @@ function createCard(task) {
   leftBtn.dataset.action = 'move-left';
   leftBtn.dataset.id = String(task.id);
   leftBtn.textContent = '←';
+  leftBtn.setAttribute('aria-label', `Move "${task.title}" to ${STATUS_ORDER[Math.max(0, idx - 1)]}`);
   leftBtn.disabled = idx <= 0;
   leftBtn.className = 'px-2 py-1 rounded bg-slate-800 text-slate-200 disabled:opacity-35';
 
@@ -83,6 +89,7 @@ function createCard(task) {
   rightBtn.dataset.action = 'move-right';
   rightBtn.dataset.id = String(task.id);
   rightBtn.textContent = '→';
+  rightBtn.setAttribute('aria-label', `Move "${task.title}" to ${STATUS_ORDER[Math.min(STATUS_ORDER.length - 1, idx + 1)]}`);
   rightBtn.disabled = idx >= STATUS_ORDER.length - 1;
   rightBtn.className = 'px-2 py-1 rounded bg-slate-800 text-slate-200 disabled:opacity-35';
 
@@ -91,6 +98,7 @@ function createCard(task) {
   delBtn.dataset.action = 'delete';
   delBtn.dataset.id = String(task.id);
   delBtn.textContent = '×';
+  delBtn.setAttribute('aria-label', `Delete "${task.title}"`);
   delBtn.className = 'px-2 py-1 rounded bg-rose-950/70 text-rose-200';
 
   actions.append(leftBtn, rightBtn, delBtn);
@@ -155,9 +163,15 @@ function moveTask(id, delta) {
   if (!task) return;
   const nextIdx = STATUS_ORDER.indexOf(task.status) + delta;
   if (nextIdx < 0 || nextIdx >= STATUS_ORDER.length) return;
+  const previousStatus = task.status;
   task.status = STATUS_ORDER[nextIdx];
-  saveTasks();
+  if (!saveTasks()) {
+    task.status = previousStatus;
+    render();
+    return;
+  }
   render();
+  setStatus(`Moved "${task.title}" to ${task.status}.`, 'success');
 }
 
 function deleteTask(id) {
@@ -167,6 +181,7 @@ function deleteTask(id) {
   tasks = tasks.filter((t) => t.id !== id);
   saveTasks();
   render();
+  setStatus(`Deleted "${task.title}".`);
 }
 
 async function importSampleTasks() {
@@ -282,9 +297,78 @@ board?.addEventListener('click', (e) => {
   if (btn.dataset.action === 'delete') deleteTask(id);
 });
 
-board?.addEventListener('dblclick', (e) => {
-  const titleEl = e.target.closest('.task-title');
-  if (!titleEl) return;
+board?.addEventListener('dragstart', (event) => {
+  const card = event.target.closest('.task-card');
+  if (!card) return;
+
+  draggedTaskId = Number(card.dataset.id);
+  card.classList.add('dragging');
+
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(draggedTaskId));
+  }
+});
+
+board?.addEventListener('dragover', (event) => {
+  const list = event.target.closest('.task-list');
+  if (!list) return;
+
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+
+  board.querySelectorAll('.task-list.drag-over').forEach((other) => {
+    if (other !== list) other.classList.remove('drag-over');
+  });
+  list.classList.add('drag-over');
+});
+
+board?.addEventListener('dragleave', (event) => {
+  const list = event.target.closest('.task-list');
+  if (list && !list.contains(event.relatedTarget)) {
+    list.classList.remove('drag-over');
+  }
+});
+
+board?.addEventListener('drop', (event) => {
+  const list = event.target.closest('.task-list');
+  if (!list) return;
+
+  event.preventDefault();
+  const rawId = event.dataTransfer?.getData('text/plain');
+  const id = rawId ? Number(rawId) : draggedTaskId;
+  const targetStatus = list.dataset.column;
+  const task = tasks.find((item) => item.id === id);
+
+  board.querySelectorAll('.task-list.drag-over').forEach((item) => {
+    item.classList.remove('drag-over');
+  });
+  draggedTaskId = null;
+
+  if (task && STATUS_ORDER.includes(targetStatus) && task.status !== targetStatus) {
+    const previousStatus = task.status;
+    task.status = targetStatus;
+    if (!saveTasks()) {
+      task.status = previousStatus;
+      render();
+      return;
+    }
+    render();
+    setStatus(`Moved "${task.title}" to ${targetStatus}.`, 'success');
+  }
+});
+
+board?.addEventListener('dragend', () => {
+  draggedTaskId = null;
+  board.querySelectorAll('.task-list.drag-over').forEach((item) => {
+    item.classList.remove('drag-over');
+  });
+  board.querySelectorAll('.task-card.dragging').forEach((card) => {
+    card.classList.remove('dragging');
+  });
+});
+
+function editTaskTitle(titleEl) {
   const card = titleEl.closest('.task-card');
   const task = tasks.find((t) => t.id === Number(card?.dataset.id));
   if (!task) return;
@@ -293,6 +377,7 @@ board?.addEventListener('dblclick', (e) => {
   input.type = 'text';
   input.value = task.title;
   input.className = 'task-edit-input w-full px-2 py-1 rounded bg-slate-950 text-white border border-indigo-400 text-sm';
+  input.setAttribute('aria-label', `Edit task title: ${task.title}`);
   titleEl.replaceWith(input);
   input.focus();
   input.select();
@@ -318,6 +403,18 @@ board?.addEventListener('dblclick', (e) => {
     if (ev.key === 'Escape') finish(false);
   });
   input.addEventListener('blur', () => finish(true));
+}
+
+board?.addEventListener('dblclick', (e) => {
+  const titleEl = e.target.closest('.task-title');
+  if (titleEl) editTaskTitle(titleEl);
+});
+
+board?.addEventListener('keydown', (event) => {
+  const titleEl = event.target.closest('.task-title');
+  if (!titleEl || (event.key !== 'Enter' && event.key !== ' ')) return;
+  event.preventDefault();
+  editTaskTitle(titleEl);
 });
 
 resetBtn?.addEventListener('click', () => {
